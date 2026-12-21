@@ -13,6 +13,8 @@
 const CURVE = QEasingCurve.OutCubic;
 const ease = (t) => 1 - (1 - t) ** 3;
 
+const inOutQuad = (t) => t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
+
 const rect = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height });
 // With fractional scaling KWin's geometry is in fractions of a pixel, and
 // its rounding varies: anything within a pixel counts as the same.
@@ -23,6 +25,10 @@ const pair = (value1, value2) => ({ value1, value2 });
 
 class AnimatedTiling {
     constructor() {
+        // KWin sends modifier changes through mouseChanged, even with a stationary pointer.
+        effects.mouseChanged.connect((pos, oldPos, buttons, oldButtons, modifiers) => {
+            this.resizeKeys = !buttons && modifiers === 0x12000000; // Qt Meta + Shift
+        });
         this.userResizing = null;
         this.userResizeEnded = 0;
         this.panelUntil = 0;
@@ -46,6 +52,7 @@ class AnimatedTiling {
         // Durations follow Plasma's global animation speed; "Instant" is 0.
         this.duration = animationTime(200);
         this.slideDuration = animationTime(180);
+        this.repeatDuration = animationTime(120);
     }
 
     manage(window) {
@@ -168,14 +175,62 @@ class AnimatedTiling {
     }
 
     // Where the window is drawn part way through its animation, if it is.
-    visualRect(window) {
+    visualRect(window, now = Date.now()) {
         const v = window.hkVisual;
         if (!window.hkAnimation || !v) return null;
-        const now = Date.now();
         if (now >= v.end) return null;
-        const p = ease((now - v.start) / (v.end - v.start));
+        const t = (now - v.start) / (v.end - v.start);
+        const p = v.quad ? inOutQuad(t) : ease(t);
         const mix = (k) => v.from[k] + (v.to[k] - v.from[k]) * p;
         return { x: mix("x"), y: mix("y"), width: mix("width"), height: mix("height") };
+    }
+
+    // A repeat on the same divider can carry its speed into the next step.
+    // First presses and changes of direction start with the usual OutCubic.
+    resizeDivider(window, from, to, changedFrom, axis, now) {
+        const v = window.hkVisual;
+        const step = to[axis] - changedFrom[axis];
+        const pos = axis === "width" ? "x" : "y";
+        const fixedStart = near(changedFrom[pos], to[pos]);
+        const remaining = to[axis] - from[axis];
+        // Allow both ends of a keyboard step to round to a different pixel.
+        const repeat = window.hkAnimation && now < v.end && v.axis === axis &&
+            v.fixedStart === fixedStart && Math.abs(v.step - step) < 2;
+        if (!repeat || (v.to[axis] - v.from[axis]) * step <= 0 || remaining * step <= 0) {
+            this.run(window, this.duration, this.moveAndResize(from, to), from, to);
+        } else {
+            const t = (now - v.start) / (v.end - v.start);
+            const slope = v.quad ? 4 * Math.min(t, 1 - t) : 3 * (1 - t) ** 2;
+            const speed = (v.to[axis] - v.from[axis]) * slope / (v.end - v.start);
+            const duration = this.repeatDuration;
+
+            // Seek into InOutQuad to match the incoming slope. Extrapolate
+            // the start so the first rendered position stays unchanged.
+            const m = Math.max(0, Math.min(2, speed * duration / remaining));
+            const offset = Math.round(duration * m / (Math.hypot(m - 2, m) + 2 - m));
+            const total = duration + offset;
+            const p = inOutQuad(offset / total);
+            const start = {};
+            for (const k of ["x", "y", "width", "height"]) {
+                start[k] = (from[k] - p * to[k]) / (1 - p);
+            }
+            const animations = this.moveAndResize(start, to);
+            for (const a of animations) {
+                a.curve = QEasingCurve.InOutQuad;
+                a.frozenTime = offset;
+            }
+            this.run(window, total, animations, start, to);
+            // Resume both tracks immediately, before KWin paints the next frame.
+            if (!freezeInTime(window.hkAnimation, -1)) {
+                return this.run(window, this.duration, this.moveAndResize(from, to), from, to);
+            }
+            window.hkVisual.start -= offset;
+            window.hkVisual.end -= offset;
+            window.hkVisual.quad = true;
+        }
+        window.hkVisual.axis = axis;
+        window.hkVisual.step = step;
+        window.hkVisual.fixedStart = fixedStart;
     }
 
     // Centre to centre, as KWin's maximize effect does, to go with the size.
@@ -234,15 +289,25 @@ class AnimatedTiling {
 
         // Ignore rounding of an unchanged target above. A new target at the
         // displayed position must stop the previous animation instead.
-        const visual = this.visualRect(window);
+        const now = Date.now();
+        const visual = this.visualRect(window, now);
         if (visual && sameRect(visual, to)) return this.snap(window);
         const interrupting = this.animating(window);
         const from = visual || changedFrom;
         if (!this.onScreen(from) || !this.onScreen(to)) return this.snap(window);
-        if (Date.now() < this.panelUntil) {
+        if (now < this.panelUntil) {
             // Re-tiles after a panel change glide together, quickly, unfaded.
             const dist = Math.max(...["x", "y", "width", "height"].map((k) => Math.abs(to[k] - from[k])));
             return this.run(window, Math.min(this.duration, Math.max(60, Math.round(3 * dist))), this.moveAndResize(from, to), from, to);
+        }
+        if (this.resizeKeys && this.repeatDuration > 0 && window.normalWindow && !maximize &&
+            this.isSplitNudge(changedFrom, to)) {
+            const width = !near(changedFrom.width, to.width);
+            const height = !near(changedFrom.height, to.height);
+            const axis = width ? "width" : "height";
+            if (width !== height && (!visual || window.hkVisual.axis === axis)) {
+                return this.resizeDivider(window, from, to, changedFrom, axis, now);
+            }
         }
         if (!visual) {
             // A growing tile also matches grownEdge. Handle the split first

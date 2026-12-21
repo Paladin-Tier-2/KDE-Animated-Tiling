@@ -8,7 +8,7 @@ const EFFECT = {
     Translation: 1, Size: 2, Opacity: 3, CrossFadePrevious: 4, Clip: 5,
     Left: 1 << 0, Top: 1 << 1, Right: 1 << 2, Bottom: 1 << 3,
 };
-const CURVES = { OutCubic: 6, OutQuad: 2, OutExpo: 14, OutBack: 21, Linear: 0 };
+const CURVES = { OutCubic: 6, InOutQuad: 3, OutQuad: 2, OutExpo: 14, OutBack: 21, Linear: 0 };
 
 function signal() {
     const handlers = [];
@@ -38,23 +38,24 @@ function makeWindow(caption, geometry, extra = {}) {
 function load(config = {}, loaded = [], speed = 1) {
     const animations = [];
     const cancelled = [];
+    const seeks = [];
     const effect = {
         readConfig: (key, fallback) => (key in config ? config[key] : fallback),
         configChanged: signal(),
         animationEnded: signal(),
     };
     const effects = {
-        windowAdded: signal(), windowClosed: signal(), stackingOrder: [],
+        mouseChanged: signal(), windowAdded: signal(), windowClosed: signal(), stackingOrder: [],
         loaded: new Set(loaded),
         isEffectLoaded(name) { return this.loaded.has(name); },
     };
     let nextId = 1;
     const record = (spec) => { animations.push(spec); return nextId++; };
     const instance = new Function(
-        "effect", "effects", "animate", "cancel", "animationTime", "print", "Effect", "QEasingCurve",
+        "effect", "effects", "animate", "cancel", "freezeInTime", "animationTime", "print", "Effect", "QEasingCurve",
         src.replace('"use strict";', "") + "\nreturn new AnimatedTiling();",
-    )(effect, effects, record, (id) => cancelled.push(id), (ms) => Math.round(ms * speed), () => {}, EFFECT, CURVES);
-    return { fx: instance, animations, effect, effects, cancelled };
+    )(effect, effects, record, (id) => cancelled.push(id), (id, time) => { seeks.push([id, time]); return true; }, (ms) => Math.round(ms * speed), () => {}, EFFECT, CURVES);
+    return { fx: instance, animations, effect, effects, cancelled, seeks };
 }
 
 const types = (spec) => spec.animations.map((a) => a.type);
@@ -545,3 +546,72 @@ Deno.test("fullscreen transitions remain KWin's responsibility", () => {
     retile(fx, a, LEFT, MAXIMIZED);
     assertEquals(animations.length, 0);
 });
+
+const metaShift = 0x12000000;
+
+Deno.test("keyboard repeats seek both tracks and reverse from the displayed width", () => withClock((advance) => {
+    const { fx, effects, animations, seeks } = load({}, [], 0.5);
+    effects.mouseChanged.emit(null, null, 0, 0, metaShift);
+    const w = makeWindow("A", LEFT);
+    const nudge = (width) => retile(fx, w, w.geometry, { ...LEFT, width });
+    nudge(540);
+    advance(40);
+    nudge(580);
+    const [first, repeat] = animations;
+    assertEquals(first.animations[0].curve, CURVES.OutCubic);
+    assertEquals(repeat.animations.map((a) => [a.curve, a.frozenTime]), [[CURVES.InOutQuad, 11], [CURVES.InOutQuad, 11]]);
+    assertEquals(repeat.duration, 71);
+    assertEquals(seeks, [[2, -1]]);
+    assertEquals(Math.abs(fx.visualRect(w).width - 531.36) < 1e-8, true);
+    advance(40);
+    const width = fx.visualRect(w).width;
+    nudge(540);
+    assertEquals(animations[2].animations[0].curve, CURVES.OutCubic);
+    assertEquals(fx.visualRect(w).width, width);
+    advance(20);
+    assertEquals(fx.visualRect(w).width < width, true);
+    nudge(500);
+    assertEquals(animations[3].animations[0].curve, CURVES.InOutQuad);
+}));
+
+Deno.test("vertical repeats follow Plasma speed and leave the shared gap fixed", () => withClock((advance) => {
+    for (const speed of [0, 0.5, 1, 2]) {
+        const { fx, effects, animations } = load({}, [], speed);
+        effects.mouseChanged.emit(null, null, 0, 0, metaShift);
+        const top = makeWindow("A", TOP);
+        const bottom = makeWindow("B", { ...TOP, y: 460 });
+        for (const delta of [30, 60, 90]) {
+            retile(fx, top, top.geometry, { ...TOP, height: 450 + delta });
+            retile(fx, bottom, bottom.geometry, { ...TOP, y: 460 + delta, height: 450 - delta });
+            if (!speed) continue;
+            if (delta > 30) {
+                for (const spec of animations.slice(-2)) {
+                    assertEquals(spec.duration - spec.animations[0].frozenTime, 120 * speed);
+                }
+            }
+            for (let i = 0; i < 8; ++i) {
+                const gap = fx.visualRect(bottom).y - fx.visualRect(top).height;
+                assertEquals(Math.abs(gap - 10) < 1e-8, true);
+                advance(10 * speed);
+            }
+        }
+        assertEquals(animations.length, speed ? 6 : 0);
+    }
+}));
+
+Deno.test("other inputs and unrelated geometry changes keep OutCubic", () => withClock((advance) => {
+    for (const [buttons, mods, x, width] of [
+        [0, 0, 0, 580], [1, metaShift, 0, 580], [0, metaShift, -40, 580],
+        [0, metaShift, 0, 630], [0, metaShift, 500, 540],
+    ]) {
+        const { fx, effects, animations, seeks } = load();
+        const w = makeWindow("A", LEFT);
+        effects.mouseChanged.emit(null, null, 0, 0, metaShift);
+        retile(fx, w, LEFT, { ...LEFT, width: 540 });
+        advance(40);
+        effects.mouseChanged.emit(null, null, buttons, 0, mods);
+        retile(fx, w, w.geometry, { ...LEFT, x, width });
+        assertEquals(animations[1].animations[0].curve, CURVES.OutCubic);
+        assertEquals(seeks, []);
+    }
+}));
