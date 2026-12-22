@@ -16,6 +16,7 @@ const ease = (t) => 1 - (1 - t) ** 3;
 const inOutQuad = (t) => t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
 
 const STYLE_CENTRE = 0;
+const STYLE_EDGE_REVEAL = 1;
 const STYLE_DISABLED = 2;
 
 const OPEN_CLOSE_SCALE = 0.6;
@@ -28,13 +29,34 @@ const OPEN_CLOSE_BLACKLIST = {
     "spectacle org.kde.spectacle": ["region-editor"],
 };
 
+const pair = (value1, value2) => ({ value1, value2 });
+
+const isHorizAnchor = (anchor) => anchor === Effect.Left || anchor === Effect.Right;
+const clipPair = (horiz, amount) => (horiz ? pair(amount, 1) : pair(1, amount));
+const revealClip = (anchor, fromAmount, toAmount) => ({
+    type: Effect.Clip,
+    from: clipPair(isHorizAnchor(anchor), fromAmount),
+    to: clipPair(isHorizAnchor(anchor), toAmount),
+    sourceAnchor: anchor,
+    targetAnchor: anchor,
+    curve: CURVE,
+});
+const rectsOverlap = (a, b) =>
+    Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x) &&
+    Math.min(a.y + a.height, b.y + b.height) > Math.max(a.y, b.y);
+const edgeStrip = (from, to, edge) => (edge.axis === "x"
+    ? { x: Math.min(edge.from, edge.to), y: Math.min(from.y, to.y), width: Math.abs(edge.to - edge.from), height: Math.max(from.height, to.height) }
+    : { x: Math.min(from.x, to.x), y: Math.min(edge.from, edge.to), width: Math.max(from.width, to.width), height: Math.abs(edge.to - edge.from) });
+const edgeAnchor = (edge) => (edge.axis === "x"
+    ? (edge.end ? Effect.Right : Effect.Left)
+    : (edge.end ? Effect.Bottom : Effect.Top));
+
 const rect = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height });
 // With fractional scaling KWin's geometry is in fractions of a pixel, and
 // its rounding varies: anything within a pixel counts as the same.
 const near = (a, b) => Math.abs(a - b) < 1;
 const sameRect = (a, b) => near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height);
 const sameSize = (a, b) => a.width === b.width && a.height === b.height;
-const pair = (value1, value2) => ({ value1, value2 });
 
 class AnimatedTiling {
     constructor() {
@@ -47,6 +69,8 @@ class AnimatedTiling {
         this.panelUntil = 0;
         this.fadeBatchStarted = 0;
         this.fadesInBatch = 0;
+        this.activeReveals = new Set();
+        this.recentShrink = null;
         effects.windowClosed.connect((window) => this.onWindowClosed(window));
         effects.windowAdded.connect((window) => this.onWindowAdded(window));
         effects.windowDataChanged.connect((window, role) => this.onWindowDataChanged(window, role));
@@ -171,13 +195,30 @@ class AnimatedTiling {
         return !!(window.hasDecoration || window.normalWindow || window.dialog);
     }
 
-    startLifecycle(window, kind, fromScale, fromOpacity, placed = false) {
+    revealAnchor(window) {
+        const screen = window.screen?.geometry || effects.virtualScreenGeometry;
+        const g = window.geometry;
+        if (!screen || !g) return Effect.Right;
+        const horizBias = (g.x - screen.x) - ((screen.x + screen.width) - (g.x + g.width));
+        const vertBias = (g.y - screen.y) - ((screen.y + screen.height) - (g.y + g.height));
+        if (Math.abs(horizBias) >= Math.abs(vertBias)) {
+            return horizBias >= 0 ? Effect.Right : Effect.Left;
+        }
+        return vertBias >= 0 ? Effect.Bottom : Effect.Top;
+    }
+
+    startLifecycle(window, kind, style, fromAmount, fromOpacity, placed = false, anchor = null) {
         const role = kind === "open" ? Effect.WindowAddedGrabRole : Effect.WindowClosedGrabRole;
         if (!effect.grab(window, role)) return false;
         const opening = kind === "open";
-        const toScale = opening ? 1 : OPEN_CLOSE_SCALE;
+        const reveal = style === STYLE_EDGE_REVEAL;
+        const toAmount = opening ? 1 : (reveal ? 0 : OPEN_CLOSE_SCALE);
         const toOpacity = opening ? 1 : 0;
         const opacityCurve = opening ? QEasingCurve.Linear : CURVE;
+        const chosenAnchor = reveal ? (anchor ?? this.revealAnchor(window)) : null;
+        const primary = reveal
+            ? revealClip(chosenAnchor, fromAmount, toAmount)
+            : { type: Effect.Scale, from: fromAmount, to: toAmount, curve: CURVE };
         window.setData(Effect.WindowForceBlurRole, true);
         window.setData(Effect.WindowForceBackgroundContrastRole, true);
         const handle = animate({
@@ -185,22 +226,26 @@ class AnimatedTiling {
             duration: this.duration,
             keepAlive: !opening,
             animations: [
-                { type: Effect.Scale, from: fromScale, to: toScale, curve: CURVE },
+                primary,
                 { type: Effect.Opacity, from: fromOpacity, to: toOpacity, curve: opacityCurve },
             ],
         });
         const start = Date.now();
         const remaining = Array.isArray(handle) ? handle.slice() : [handle];
         window.hkLifecycle = {
-            kind, role, handle, remaining, start, end: start + this.duration,
-            fromScale, toScale, fromOpacity, toOpacity, placed,
+            kind, style, role, anchor: chosenAnchor, anchorSynced: false,
+            handle, remaining, start, end: start + this.duration,
+            fromAmount, toAmount, fromOpacity, toOpacity, placed,
         };
+        if (reveal) this.activeReveals.add(window);
+        else this.activeReveals.delete(window);
         return true;
     }
 
     clearLifecycle(window, cancelAnim = false, ungrab = true) {
         const life = window.hkLifecycle;
         if (!life) return;
+        this.activeReveals.delete(window);
         if (cancelAnim) cancel(life.handle);
         delete window.hkLifecycle;
         window.setData(Effect.WindowForceBlurRole, null);
@@ -212,30 +257,84 @@ class AnimatedTiling {
         const life = window.hkLifecycle;
         if (!life) return null;
         const t = Math.max(0, Math.min(1, (now - life.start) / (life.end - life.start)));
-        const scaleP = ease(t);
+        const amountP = ease(t);
         const opacityP = life.kind === "open" ? t : ease(t);
         return {
-            scale: life.fromScale + (life.toScale - life.fromScale) * scaleP,
+            amount: life.fromAmount + (life.toAmount - life.fromAmount) * amountP,
             opacity: life.fromOpacity + (life.toOpacity - life.fromOpacity) * opacityP,
         };
+    }
+
+    syncEdgeReveals(neighbour, changedFrom, to, now) {
+        if (this.activeReveals.size === 0) return;
+        const settle = Math.min(OPEN_SETTLE_MS, this.duration);
+        const grew = this.grownEdge(changedFrom, to);
+        const shrunk = grew ? null : this.grownEdge(to, changedFrom);
+        const edge = grew || shrunk;
+        if (!edge) return;
+        const strip = edgeStrip(changedFrom, to, edge);
+        const anchor = edgeAnchor(edge);
+        if (shrunk) this.recentShrink = { strip, anchor, time: now };
+        for (const target of this.activeReveals) {
+            const life = target.hkLifecycle;
+            if (!life || life.style !== STYLE_EDGE_REVEAL || now - life.start > settle) {
+                this.activeReveals.delete(target);
+                continue;
+            }
+            if (target === neighbour || life.anchorSynced) continue;
+            if ((life.kind === "open" && !shrunk) || (life.kind === "close" && !grew)) continue;
+            if (!rectsOverlap(strip, target.geometry)) continue;
+            life.anchorSynced = true;
+            if (life.anchor === anchor && (life.kind === "close" || now === life.start)) continue;
+            if (life.kind === "close") {
+                // Keep the opacity track running so KWin preserves deletedRef on the closed window.
+                const [clipId, opacityId] = life.handle;
+                const visual = this.lifecycleVisual(target, now);
+                const remaining = Math.max(1, life.end - now);
+                const newHandle = animate({
+                    window: target,
+                    duration: remaining,
+                    keepAlive: false,
+                    animations: [revealClip(anchor, visual.amount, 0)],
+                });
+                const newClipId = Array.isArray(newHandle) ? newHandle[0] : newHandle;
+                cancel(clipId);
+                life.anchor = anchor;
+                life.handle = [newClipId, opacityId];
+                const idx = life.remaining.indexOf(clipId);
+                if (idx >= 0) life.remaining[idx] = newClipId;
+                continue;
+            }
+            cancel(life.handle);
+            if (!this.startLifecycle(target, life.kind, STYLE_EDGE_REVEAL, 0, 0, life.placed, anchor)) {
+                this.clearLifecycle(target, false, false);
+            } else {
+                target.hkLifecycle.anchorSynced = true;
+            }
+        }
     }
 
     onWindowAdded(window) {
         this.manage(window);
         if (!this.isOpenCloseWindow(window, false)) return;
-        this.startLifecycle(window, "open", OPEN_CLOSE_SCALE, 0, false);
+        const fromAmount = this.openStyle === STYLE_EDGE_REVEAL ? 0 : OPEN_CLOSE_SCALE;
+        this.startLifecycle(window, "open", this.openStyle, fromAmount, 0, false);
     }
 
     onWindowClosed(window) {
         if (window.dock) this.notePanel();
-        const opening = window.hkLifecycle?.kind === "open" ? this.lifecycleVisual(window) : null;
+        const prev = window.hkLifecycle?.kind === "open" ? window.hkLifecycle : null;
+        const opening = prev ? this.lifecycleVisual(window) : null;
         if (window.hkLifecycle) this.clearLifecycle(window, true, true);
         if (!this.isOpenCloseWindow(window, true)) return;
         this.snap(window);
-        const fromScale = opening ? opening.scale : 1;
+        const style = this.closeStyle;
+        const sameStyle = prev && prev.style === style;
+        const fromAmount = sameStyle ? opening.amount : 1;
         const fromOpacity = opening ? opening.opacity : 1;
         if (fromOpacity <= 0) return;
-        this.startLifecycle(window, "close", fromScale, fromOpacity, true);
+        const anchor = sameStyle ? prev.anchor : null;
+        this.startLifecycle(window, "close", style, fromAmount, fromOpacity, true, anchor);
     }
 
     onWindowDataChanged(window, role) {
@@ -417,17 +516,29 @@ class AnimatedTiling {
         const life = window.hkLifecycle;
         if (life?.kind === "open" && !life.placed) {
             life.placed = true;
-            if (now - life.start <= Math.min(OPEN_SETTLE_MS, this.duration)) {
+            const settle = Math.min(OPEN_SETTLE_MS, this.duration);
+            if (now - life.start <= settle) {
                 this.snap(window);
-                if (now > life.start) {
+                const reveal = life.style === STYLE_EDGE_REVEAL;
+                const match = reveal && this.recentShrink &&
+                    now - this.recentShrink.time <= settle &&
+                    rectsOverlap(this.recentShrink.strip, to);
+                const anchor = reveal
+                    ? (life.anchorSynced ? life.anchor : (match ? this.recentShrink.anchor : this.revealAnchor(window)))
+                    : null;
+                if (now > life.start || (reveal && anchor !== life.anchor)) {
                     cancel(life.handle);
-                    if (!this.startLifecycle(window, "open", OPEN_CLOSE_SCALE, 0, true)) {
+                    const fromAmount = reveal ? 0 : OPEN_CLOSE_SCALE;
+                    if (!this.startLifecycle(window, "open", life.style, fromAmount, 0, true, anchor)) {
                         this.clearLifecycle(window, false, false);
+                    } else if (match || life.anchorSynced) {
+                        window.hkLifecycle.anchorSynced = true;
                     }
                 }
                 return;
             }
         }
+        this.syncEdgeReveals(window, changedFrom, to, now);
 
         // Ignore rounding of an unchanged target above. A new target at the
         // displayed position must stop the previous animation instead.

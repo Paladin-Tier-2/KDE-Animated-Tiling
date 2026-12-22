@@ -56,6 +56,7 @@ function load(config = {}, loaded = [], speed = 1, { multiTrack = false } = {}) 
     const effects = {
         mouseChanged: signal(), windowAdded: signal(), windowClosed: signal(),
         windowDataChanged: signal(), stackingOrder: [],
+        virtualScreenGeometry: { x: 0, y: 0, width: 1000, height: 900 },
         hasActiveFullScreenEffect: false,
         loaded: new Set(loaded),
         isEffectLoaded(name) { return this.loaded.has(name); },
@@ -925,4 +926,102 @@ Deno.test("config changes take effect live without restarting", () => withClock(
     retile(fx, w, w.geometry, { ...LEFT, width: 660 });
     assertEquals(animations[3].animations[0].curve, CURVES.InOutQuad);
     assertEquals(seeks.length, 1);
+}));
+
+// ---- edge reveal ------------------------------------------------------------
+
+Deno.test("edge reveal opening tracks the shrinking neighbour edge in both orderings", () => withClock((advance) => {
+    // Ordering 1: new window placed before neighbour shrinks.
+    const one = load({ OpenStyle: 1, CloseStyle: 1 }, [], 1, { multiTrack: true });
+    const a = makeWindow("A", FULL);
+    one.fx.manage(a);
+    const b = makeWindow("B", SPAWN);
+    one.effects.windowAdded.emit(b);
+    advance(15);
+    retile(one.fx, b, SPAWN, RIGHT);
+    retile(one.fx, a, FULL, LEFT);
+    const openB = one.animations[one.animations.length - 2];
+    assertEquals(openB.window, b);
+    assertEquals(openB.animations, [
+        { type: EFFECT.Clip, from: { value1: 0, value2: 1 }, to: { value1: 1, value2: 1 }, sourceAnchor: EFFECT.Right, targetAnchor: EFFECT.Right, curve: CURVES.OutCubic },
+        { type: EFFECT.Opacity, from: 0, to: 1, curve: CURVES.Linear },
+    ]);
+    assertEquals(b.hkLifecycle.start, a.hkVisual.start);
+
+    // Ordering 2: 3-window dwindle where neighbour shrinks upward BEFORE new window lands.
+    const two = load({ OpenStyle: 1, CloseStyle: 1 }, [], 1, { multiTrack: true });
+    const rightHalf = { x: 500, y: 0, width: 500, height: 900 };
+    const topRight = { x: 500, y: 0, width: 500, height: 450 };
+    const bottomRight = { x: 500, y: 450, width: 500, height: 450 };
+    const r = makeWindow("R", rightHalf);
+    two.fx.manage(r);
+    const c = makeWindow("C", SPAWN);
+    two.effects.windowAdded.emit(c);
+    advance(10);
+    retile(two.fx, r, rightHalf, topRight);
+    retile(two.fx, c, SPAWN, bottomRight);
+    const openC = two.animations[two.animations.length - 2];
+    assertEquals(openC.window, c);
+    assertEquals(openC.animations[0], {
+        type: EFFECT.Clip, from: { value1: 1, value2: 0 }, to: { value1: 1, value2: 1 },
+        sourceAnchor: EFFECT.Bottom, targetAnchor: EFFECT.Bottom, curve: CURVES.OutCubic,
+    });
+    assertEquals(c.hkLifecycle.start, r.hkVisual.start);
+}));
+
+Deno.test("edge reveal closing aligns with the expanding neighbour edge", () => withClock((advance) => {
+    const { fx, effects, animations, cancelled } = load({ OpenStyle: 1, CloseStyle: 1 }, [], 1, { multiTrack: true });
+    const topRight = { x: 500, y: 0, width: 500, height: 450 };
+    const bottomRight = { x: 500, y: 450, width: 500, height: 450 };
+    const r = makeWindow("R", topRight);
+    const c = makeWindow("C", bottomRight);
+    fx.manage(r);
+    fx.manage(c);
+    c.deleted = true;
+    effects.windowClosed.emit(c);
+    assertEquals(animations[0].animations[0].sourceAnchor, EFFECT.Right, "initial screen-edge guess");
+    advance(10);
+    retile(fx, r, topRight, { x: 500, y: 0, width: 500, height: 900 });
+    assertEquals(cancelled, [1], "only the clip track is cancelled so the opacity track retains deletedRef");
+    const synced = animations[1];
+    assertEquals(synced.window, c);
+    assertEquals(synced.keepAlive, false);
+    assertEquals(synced.duration, 190);
+    assertEquals(synced.animations.length, 1);
+    assertEquals(synced.animations[0].sourceAnchor, EFFECT.Bottom);
+    assertEquals(synced.animations[0].to, { value1: 1, value2: 0 });
+    assertEquals(synced.animations[0].from.value2 < 1, true, "continues from current clip ratio");
+    assertEquals(c.hkLifecycle.handle, [3, 2]);
+    assertEquals(c.hkLifecycle.remaining, [3, 2]);
+    assertEquals(animations[2].window, r);
+}));
+
+Deno.test("mixed edge reveal and centre styles reverse cleanly mid-open", () => withClock((advance) => {
+    // Edge Reveal open -> Centre Shrink close.
+    const a = load({ OpenStyle: 1, CloseStyle: 0 }, [], 1, { multiTrack: true });
+    const w1 = makeWindow("W1", RIGHT);
+    a.effects.windowAdded.emit(w1);
+    advance(100);
+    w1.deleted = true;
+    a.effects.windowClosed.emit(w1);
+    assertEquals(a.animations[1].animations[0], { type: EFFECT.Scale, from: 1, to: 0.6, curve: CURVES.OutCubic });
+    assertEquals(a.animations[1].animations[1], { type: EFFECT.Opacity, from: 0.5, to: 0, curve: CURVES.OutCubic });
+
+    // Edge Reveal open -> Edge Reveal close preserves anchor and clip progress.
+    const b = load({ OpenStyle: 1, CloseStyle: 1 }, [], 1, { multiTrack: true });
+    const w2 = makeWindow("W2", LEFT);
+    b.effects.windowAdded.emit(w2);
+    advance(100);
+    w2.deleted = true;
+    b.effects.windowClosed.emit(w2);
+    assertEquals(b.animations[1].animations[0], {
+        type: EFFECT.Clip, from: { value1: 0.875, value2: 1 }, to: { value1: 0, value2: 1 },
+        sourceAnchor: EFFECT.Left, targetAnchor: EFFECT.Left, curve: CURVES.OutCubic,
+    });
+    assertEquals(b.animations[1].animations[1], { type: EFFECT.Opacity, from: 0.5, to: 0, curve: CURVES.OutCubic });
+    assertEquals(b.fx.activeReveals.has(w2), true);
+    b.effect.animationEnded.emit(w2, 0);
+    advance(250);
+    b.effect.animationEnded.emit(w2, 0);
+    assertEquals(b.fx.activeReveals.size, 0);
 }));
