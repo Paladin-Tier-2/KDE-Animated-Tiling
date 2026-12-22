@@ -17,7 +17,7 @@
       </font>
      </property>
      <property name="text">
-      <string>Window opening and closing</string>
+      <string>Opening &amp; closing</string>
      </property>
     </widget>
    </item>
@@ -75,17 +75,77 @@
        <item><property name="text"><string>Disabled</string></property></item>
       </widget>
      </item>
+     <item row="2" column="0">
+      <widget class="QLabel" name="durationLabel">
+       <property name="text">
+        <string>D&amp;uration:</string>
+       </property>
+       <property name="buddy">
+        <cstring>durationSlider</cstring>
+       </property>
+      </widget>
+     </item>
+     <item row="2" column="1">
+      <layout class="QHBoxLayout" name="durationRow">
+       <property name="spacing">
+        <number>10</number>
+       </property>
+       <item>
+        <widget class="QSlider" name="durationSlider">
+         <property name="focusPolicy">
+          <enum>Qt::StrongFocus</enum>
+         </property>
+         <property name="accessibleName">
+          <string>Animation duration slider</string>
+         </property>
+         <property name="minimum">
+          <number>80</number>
+         </property>
+         <property name="maximum">
+          <number>600</number>
+         </property>
+         <property name="singleStep">
+          <number>10</number>
+         </property>
+         <property name="pageStep">
+          <number>50</number>
+         </property>
+         <property name="value">
+          <number>200</number>
+         </property>
+         <property name="orientation">
+          <enum>Qt::Horizontal</enum>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QSpinBox" name="kcfg_Duration">
+         <property name="minimumSize">
+          <size><width>88</width><height>0</height></size>
+         </property>
+         <property name="accessibleName">
+          <string>Animation duration in milliseconds</string>
+         </property>
+         <property name="suffix">
+          <string> ms</string>
+         </property>
+         <property name="minimum">
+          <number>80</number>
+         </property>
+         <property name="maximum">
+          <number>600</number>
+         </property>
+         <property name="singleStep">
+          <number>10</number>
+         </property>
+         <property name="value">
+          <number>200</number>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </item>
     </layout>
-   </item>
-   <item>
-    <widget class="QLabel" name="speedNote">
-     <property name="enabled">
-      <bool>false</bool>
-     </property>
-     <property name="text">
-      <string>Follows Plasma's global animation speed.</string>
-     </property>
-    </widget>
    </item>
    <item>
     <widget class="QFrame" name="sectionSeparator">
@@ -105,7 +165,7 @@
       </font>
      </property>
      <property name="text">
-      <string>Window resizing</string>
+      <string>Resizing</string>
      </property>
     </widget>
    </item>
@@ -137,8 +197,23 @@
  <tabstops>
   <tabstop>kcfg_OpenStyle</tabstop>
   <tabstop>kcfg_CloseStyle</tabstop>
+  <tabstop>durationSlider</tabstop>
+  <tabstop>kcfg_Duration</tabstop>
   <tabstop>kcfg_PreserveVelocity</tabstop>
  </tabstops>
  <resources/>
- <connections/>
+ <connections>
+  <connection>
+   <sender>durationSlider</sender>
+   <signal>valueChanged(int)</signal>
+   <receiver>kcfg_Duration</receiver>
+   <slot>setValue(int)</slot>
+  </connection>
+  <connection>
+   <sender>kcfg_Duration</sender>
+   <signal>valueChanged(int)</signal>
+   <receiver>durationSlider</receiver>
+   <slot>setValue(int)</slot>
+  </connection>
+ </connections>
 </ui>

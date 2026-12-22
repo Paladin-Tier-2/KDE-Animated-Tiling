@@ -19,6 +19,7 @@ const STYLE_CENTRE = 0;
 const STYLE_EDGE_REVEAL = 1;
 const STYLE_DISABLED = 2;
 
+const DEFAULT_DURATION = 200;
 const OPEN_CLOSE_SCALE = 0.6;
 // Lets a tiling manager's initial placement land before geometry moves animate.
 const OPEN_SETTLE_MS = 100;
@@ -90,9 +91,10 @@ class AnimatedTiling {
 
     loadConfig() {
         // Durations follow Plasma's global animation speed; "Instant" is 0.
-        this.duration = animationTime(200);
-        this.slideDuration = animationTime(180);
-        this.repeatDuration = animationTime(120);
+        const base = effect.readConfig("Duration", DEFAULT_DURATION);
+        this.duration = animationTime(base);
+        this.slideDuration = animationTime(Math.round(base * 0.9));
+        this.repeatDuration = animationTime(Math.round(base * 0.6));
         this.openStyle = effect.readConfig("OpenStyle", STYLE_CENTRE);
         this.closeStyle = effect.readConfig("CloseStyle", STYLE_CENTRE);
         this.preserveVelocity = effect.readConfig("PreserveVelocity", true);

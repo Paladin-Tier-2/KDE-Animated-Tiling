@@ -1025,3 +1025,19 @@ Deno.test("mixed edge reveal and centre styles reverse cleanly mid-open", () => 
     b.effect.animationEnded.emit(w2, 0);
     assertEquals(b.fx.activeReveals.size, 0);
 }));
+
+Deno.test("configured Duration scales open, close, slide, and repeat durations with Plasma speed", () => {
+    const config = { Duration: 300 };
+    const { fx, effect, effects, animations } = load(config, [], 0.5, { multiTrack: true });
+    assertEquals(fx.duration, 150);
+    assertEquals(fx.slideDuration, 135);
+    assertEquals(fx.repeatDuration, 90);
+    effects.windowAdded.emit(makeWindow("A", RIGHT));
+    assertEquals(animations[0].duration, 150);
+
+    config.Duration = 200;
+    effect.configChanged.emit();
+    assertEquals(fx.duration, 100);
+    assertEquals(fx.slideDuration, 90);
+    assertEquals(fx.repeatDuration, 60);
+});
