@@ -3,29 +3,142 @@
  <class>AnimatedTilingConfig</class>
  <widget class="QWidget" name="AnimatedTilingConfig">
   <property name="geometry">
-   <rect><x>0</x><y>0</y><width>480</width><height>260</height></rect>
+   <rect><x>0</x><y>0</y><width>460</width><height>230</height></rect>
   </property>
-  <layout class="QFormLayout" name="form">
-   <item row="0" column="0">
-    <widget class="QLabel" name="curveLabel"><property name="text"><string>Curve:</string></property></widget>
-   </item>
-   <item row="0" column="1">
-    <widget class="QComboBox" name="kcfg_Curve">
-     <item><property name="text"><string>Ease out (cubic)</string></property></item>
-     <item><property name="text"><string>Ease out (quadratic)</string></property></item>
-     <item><property name="text"><string>Ease out (exponential)</string></property></item>
-     <item><property name="text"><string>Overshoot</string></property></item>
-     <item><property name="text"><string>Linear</string></property></item>
+  <layout class="QVBoxLayout" name="rootLayout">
+   <property name="spacing">
+    <number>12</number>
+   </property>
+   <item>
+    <widget class="QLabel" name="openCloseHeader">
+     <property name="font">
+      <font>
+       <bold>true</bold>
+      </font>
+     </property>
+     <property name="text">
+      <string>Window opening and closing</string>
+     </property>
     </widget>
    </item>
-   <item row="1" column="1">
-    <widget class="QCheckBox" name="kcfg_CrossFade">
-     <property name="text"><string>Fade old contents into new when resizing</string></property>
-     <property name="toolTip"><string>Stops a growing window looking stretched. Turn off if your graphics driver struggles with it.</string></property>
+   <item>
+    <layout class="QFormLayout" name="openCloseForm">
+     <property name="horizontalSpacing">
+      <number>16</number>
+     </property>
+     <property name="verticalSpacing">
+      <number>8</number>
+     </property>
+     <item row="0" column="0">
+      <widget class="QLabel" name="openStyleLabel">
+       <property name="text">
+        <string>O&amp;pening style:</string>
+       </property>
+       <property name="buddy">
+        <cstring>kcfg_OpenStyle</cstring>
+       </property>
+      </widget>
+     </item>
+     <item row="0" column="1">
+      <widget class="QComboBox" name="kcfg_OpenStyle">
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+       <item><property name="text"><string>Centre Grow</string></property></item>
+       <item><property name="text"><string>Edge Reveal</string></property></item>
+       <item><property name="text"><string>Disabled</string></property></item>
+      </widget>
+     </item>
+     <item row="1" column="0">
+      <widget class="QLabel" name="closeStyleLabel">
+       <property name="text">
+        <string>C&amp;losing style:</string>
+       </property>
+       <property name="buddy">
+        <cstring>kcfg_CloseStyle</cstring>
+       </property>
+      </widget>
+     </item>
+     <item row="1" column="1">
+      <widget class="QComboBox" name="kcfg_CloseStyle">
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+       <item><property name="text"><string>Centre Shrink</string></property></item>
+       <item><property name="text"><string>Edge Reveal</string></property></item>
+       <item><property name="text"><string>Disabled</string></property></item>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="speedNote">
+     <property name="enabled">
+      <bool>false</bool>
+     </property>
+     <property name="text">
+      <string>Follows Plasma's global animation speed.</string>
+     </property>
     </widget>
+   </item>
+   <item>
+    <widget class="QFrame" name="sectionSeparator">
+     <property name="frameShape">
+      <enum>QFrame::HLine</enum>
+     </property>
+     <property name="frameShadow">
+      <enum>QFrame::Sunken</enum>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="resizeHeader">
+     <property name="font">
+      <font>
+       <bold>true</bold>
+      </font>
+     </property>
+     <property name="text">
+      <string>Window resizing</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QCheckBox" name="kcfg_PreserveVelocity">
+     <property name="text">
+      <string>&amp;Velocity-preserving resizing</string>
+     </property>
+     <property name="toolTip">
+      <string>Carries momentum across repeated keyboard divider resizes.</string>
+     </property>
+     <property name="checked">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <spacer name="verticalSpacer">
+     <property name="orientation">
+      <enum>Qt::Vertical</enum>
+     </property>
+     <property name="sizeHint" stdset="0">
+      <size><width>20</width><height>0</height></size>
+     </property>
+    </spacer>
    </item>
   </layout>
  </widget>
+ <tabstops>
+  <tabstop>kcfg_OpenStyle</tabstop>
+  <tabstop>kcfg_CloseStyle</tabstop>
+  <tabstop>kcfg_PreserveVelocity</tabstop>
+ </tabstops>
  <resources/>
  <connections/>
 </ui>

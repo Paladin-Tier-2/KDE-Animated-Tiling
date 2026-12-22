@@ -15,6 +15,9 @@ const ease = (t) => 1 - (1 - t) ** 3;
 
 const inOutQuad = (t) => t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
 
+const STYLE_CENTRE = 0;
+const STYLE_DISABLED = 2;
+
 const OPEN_CLOSE_SCALE = 0.6;
 // Lets a tiling manager's initial placement land before geometry moves animate.
 const OPEN_SETTLE_MS = 100;
@@ -66,6 +69,9 @@ class AnimatedTiling {
         this.duration = animationTime(200);
         this.slideDuration = animationTime(180);
         this.repeatDuration = animationTime(120);
+        this.openStyle = effect.readConfig("OpenStyle", STYLE_CENTRE);
+        this.closeStyle = effect.readConfig("CloseStyle", STYLE_CENTRE);
+        this.preserveVelocity = effect.readConfig("PreserveVelocity", true);
     }
 
     manage(window) {
@@ -144,7 +150,8 @@ class AnimatedTiling {
     // ---- opening and closing ---------------------------------------------
 
     isOpenCloseWindow(window, closing = false) {
-        if (this.duration <= 0 || effects.hasActiveFullScreenEffect) return false;
+        const style = closing ? this.closeStyle : this.openStyle;
+        if (this.duration <= 0 || style === STYLE_DISABLED || effects.hasActiveFullScreenEffect) return false;
         if (!window.visible || window.minimized) return false;
         if (closing && window.skipsCloseAnimation) return false;
         if (window.windowClass === "plasmashell plasmashell" ||
@@ -434,7 +441,7 @@ class AnimatedTiling {
             const dist = Math.max(...["x", "y", "width", "height"].map((k) => Math.abs(to[k] - from[k])));
             return this.run(window, Math.min(this.duration, Math.max(60, Math.round(3 * dist))), this.moveAndResize(from, to), from, to);
         }
-        if (this.resizeKeys && this.repeatDuration > 0 && window.normalWindow && !maximize &&
+        if (this.preserveVelocity && this.resizeKeys && this.repeatDuration > 0 && window.normalWindow && !maximize &&
             this.isSplitNudge(changedFrom, to)) {
             const width = !near(changedFrom.width, to.width);
             const height = !near(changedFrom.height, to.height);

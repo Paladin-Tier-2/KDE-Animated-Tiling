@@ -4,8 +4,10 @@
       xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
     <kcfgfile name=""/>
     <group name="">
-        <!-- 0: ease out cubic, 1: ease out quad, 2: ease out expo, 3: overshoot, 4: linear -->
-        <entry name="Curve" type="Int"><default>0</default></entry>
-        <entry name="CrossFade" type="Bool"><default>true</default></entry>
+        <!-- 0: Centre Grow, 1: Edge Reveal, 2: Disabled -->
+        <entry name="OpenStyle" type="Int"><default>0</default></entry>
+        <!-- 0: Centre Shrink, 1: Edge Reveal, 2: Disabled -->
+        <entry name="CloseStyle" type="Int"><default>0</default></entry>
+        <entry name="PreserveVelocity" type="Bool"><default>true</default></entry>
     </group>
 </kcfg>

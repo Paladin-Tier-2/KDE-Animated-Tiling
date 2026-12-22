@@ -877,3 +877,52 @@ Deno.test("existing windows in stackingOrder do not play open animations on load
     );
     assertEquals(recorded.length, 0);
 });
+
+Deno.test("disabling open or close skips animating and grabbing without blocking the other", () => withClock(() => {
+    const { effects, animations } = load({ OpenStyle: 2, CloseStyle: 0 }, [], 1, { multiTrack: true });
+    const w = makeWindow("A", RIGHT);
+    effects.windowAdded.emit(w);
+    assertEquals(animations.length, 0);
+    assertEquals(w.data.has(EFFECT.WindowAddedGrabRole), false);
+
+    w.deleted = true;
+    effects.windowClosed.emit(w);
+    assertEquals(animations.length, 1);
+    assertEquals(w.data.has(EFFECT.WindowClosedGrabRole), true);
+
+    const closeOff = load({ OpenStyle: 0, CloseStyle: 2 }, [], 1, { multiTrack: true });
+    const b = makeWindow("B", RIGHT);
+    closeOff.effects.windowAdded.emit(b);
+    assertEquals(closeOff.animations.length, 1);
+    b.deleted = true;
+    closeOff.effects.windowClosed.emit(b);
+    assertEquals(closeOff.animations.length, 1);
+    assertEquals(b.data.has(EFFECT.WindowAddedGrabRole), false);
+    assertEquals(b.data.has(EFFECT.WindowClosedGrabRole), false);
+}));
+
+Deno.test("config changes take effect live without restarting", () => withClock((advance) => {
+    const config = { OpenStyle: 0, CloseStyle: 0, PreserveVelocity: false };
+    const { fx, effect, effects, animations, seeks } = load(config, [], 1, { multiTrack: true });
+    effects.mouseChanged.emit(null, null, 0, 0, metaShift);
+    const w = makeWindow("A", LEFT);
+    retile(fx, w, LEFT, { ...LEFT, width: 540 });
+    advance(40);
+    retile(fx, w, w.geometry, { ...LEFT, width: 580 });
+    assertEquals(animations[1].animations[0].curve, CURVES.OutCubic);
+    assertEquals(seeks, []);
+
+    config.PreserveVelocity = true;
+    config.OpenStyle = 2;
+    effect.configChanged.emit();
+    const b = makeWindow("B", RIGHT);
+    effects.windowAdded.emit(b);
+    assertEquals(animations.length, 2);
+    advance(250);
+    retile(fx, w, w.geometry, { ...LEFT, width: 620 });
+    assertEquals(animations[2].animations[0].curve, CURVES.OutCubic);
+    advance(40);
+    retile(fx, w, w.geometry, { ...LEFT, width: 660 });
+    assertEquals(animations[3].animations[0].curve, CURVES.InOutQuad);
+    assertEquals(seeks.length, 1);
+}));
