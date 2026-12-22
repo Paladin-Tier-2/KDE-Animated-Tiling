@@ -15,6 +15,16 @@ const ease = (t) => 1 - (1 - t) ** 3;
 
 const inOutQuad = (t) => t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
 
+const OPEN_CLOSE_SCALE = 0.6;
+// Lets a tiling manager's initial placement land before geometry moves animate.
+const OPEN_SETTLE_MS = 100;
+const OPEN_CLOSE_BLACKLIST = {
+    "ksmserver ksmserver": [],
+    "ksmserver-logout-greeter ksmserver-logout-greeter": [],
+    "ksplashqml ksplashqml": [],
+    "spectacle org.kde.spectacle": ["region-editor"],
+};
+
 const rect = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height });
 // With fractional scaling KWin's geometry is in fractions of a pixel, and
 // its rounding varies: anything within a pixel counts as the same.
@@ -34,15 +44,18 @@ class AnimatedTiling {
         this.panelUntil = 0;
         this.fadeBatchStarted = 0;
         this.fadesInBatch = 0;
-        effects.windowClosed.connect((window) => window.dock && this.notePanel());
-        effects.windowAdded.connect((window) => this.manage(window));
+        effects.windowClosed.connect((window) => this.onWindowClosed(window));
+        effects.windowAdded.connect((window) => this.onWindowAdded(window));
+        effects.windowDataChanged.connect((window, role) => this.onWindowDataChanged(window, role));
         effect.configChanged.connect(() => this.loadConfig());
         effect.animationEnded.connect((window, id) => {
-            if (!window.hkAnimation) return;
-            // KWin can report 0 for each part of a group. Only accept that
-            // signal after the current animation's deadline in case it is stale.
-            const groupEnded = id === 0 && Date.now() >= window.hkVisual.end;
-            if (groupEnded || id === window.hkAnimation) delete window.hkAnimation;
+            if (window.hkAnimation) {
+                // KWin can report 0 for each part of a group. Only accept that
+                // signal after the current animation's deadline in case it is stale.
+                const groupEnded = id === 0 && Date.now() >= window.hkVisual.end;
+                if (groupEnded || id === window.hkAnimation) delete window.hkAnimation;
+            }
+            this.onLifecycleEnded(window, id);
         });
         effects.stackingOrder.forEach((window) => this.manage(window));
         this.loadConfig();
@@ -126,6 +139,112 @@ class AnimatedTiling {
             !(Date.now() < window.hkSuspendUntil) &&
             !window.popupWindow && !window.desktopWindow && !window.dock &&
             (window.normalWindow || window.dialog || window.utility);
+    }
+
+    // ---- opening and closing ---------------------------------------------
+
+    isOpenCloseWindow(window, closing = false) {
+        if (this.duration <= 0 || effects.hasActiveFullScreenEffect) return false;
+        if (!window.visible || window.minimized) return false;
+        if (closing && window.skipsCloseAnimation) return false;
+        if (window.windowClass === "plasmashell plasmashell" ||
+            window.windowClass === "plasmashell org.kde.plasmashell") {
+            return !!window.hasDecoration;
+        }
+        const blockedTags = OPEN_CLOSE_BLACKLIST[window.windowClass];
+        if (blockedTags && (blockedTags.length === 0 || blockedTags.includes(window.tag))) {
+            return false;
+        }
+        if (window.popupWindow || window.lockScreen || window.outline ||
+            window.dock || window.desktopWindow || window.splash ||
+            window.toolbar || window.onScreenDisplay || window.appletPopup) {
+            return false;
+        }
+        if (!window.managed) return false;
+        return !!(window.hasDecoration || window.normalWindow || window.dialog);
+    }
+
+    startLifecycle(window, kind, fromScale, fromOpacity, placed = false) {
+        const role = kind === "open" ? Effect.WindowAddedGrabRole : Effect.WindowClosedGrabRole;
+        if (!effect.grab(window, role)) return false;
+        const opening = kind === "open";
+        const toScale = opening ? 1 : OPEN_CLOSE_SCALE;
+        const toOpacity = opening ? 1 : 0;
+        const opacityCurve = opening ? QEasingCurve.Linear : CURVE;
+        window.setData(Effect.WindowForceBlurRole, true);
+        window.setData(Effect.WindowForceBackgroundContrastRole, true);
+        const handle = animate({
+            window,
+            duration: this.duration,
+            keepAlive: !opening,
+            animations: [
+                { type: Effect.Scale, from: fromScale, to: toScale, curve: CURVE },
+                { type: Effect.Opacity, from: fromOpacity, to: toOpacity, curve: opacityCurve },
+            ],
+        });
+        const start = Date.now();
+        const remaining = Array.isArray(handle) ? handle.slice() : [handle];
+        window.hkLifecycle = {
+            kind, role, handle, remaining, start, end: start + this.duration,
+            fromScale, toScale, fromOpacity, toOpacity, placed,
+        };
+        return true;
+    }
+
+    clearLifecycle(window, cancelAnim = false, ungrab = true) {
+        const life = window.hkLifecycle;
+        if (!life) return;
+        if (cancelAnim) cancel(life.handle);
+        delete window.hkLifecycle;
+        window.setData(Effect.WindowForceBlurRole, null);
+        window.setData(Effect.WindowForceBackgroundContrastRole, null);
+        if (ungrab) effect.ungrab(window, life.role);
+    }
+
+    lifecycleVisual(window, now = Date.now()) {
+        const life = window.hkLifecycle;
+        if (!life) return null;
+        const t = Math.max(0, Math.min(1, (now - life.start) / (life.end - life.start)));
+        const scaleP = ease(t);
+        const opacityP = life.kind === "open" ? t : ease(t);
+        return {
+            scale: life.fromScale + (life.toScale - life.fromScale) * scaleP,
+            opacity: life.fromOpacity + (life.toOpacity - life.fromOpacity) * opacityP,
+        };
+    }
+
+    onWindowAdded(window) {
+        this.manage(window);
+        if (!this.isOpenCloseWindow(window, false)) return;
+        this.startLifecycle(window, "open", OPEN_CLOSE_SCALE, 0, false);
+    }
+
+    onWindowClosed(window) {
+        if (window.dock) this.notePanel();
+        const opening = window.hkLifecycle?.kind === "open" ? this.lifecycleVisual(window) : null;
+        if (window.hkLifecycle) this.clearLifecycle(window, true, true);
+        if (!this.isOpenCloseWindow(window, true)) return;
+        this.snap(window);
+        const fromScale = opening ? opening.scale : 1;
+        const fromOpacity = opening ? opening.opacity : 1;
+        if (fromOpacity <= 0) return;
+        this.startLifecycle(window, "close", fromScale, fromOpacity, true);
+    }
+
+    onWindowDataChanged(window, role) {
+        const life = window.hkLifecycle;
+        if (!life || life.role !== role) return;
+        if (effect.isGrabbed(window, role)) this.clearLifecycle(window, true, false);
+    }
+
+    onLifecycleEnded(window, id) {
+        const life = window.hkLifecycle;
+        if (!life) return;
+        if (id === 0 && Date.now() >= life.end) return this.clearLifecycle(window, false, true);
+        const idx = life.remaining.indexOf(id);
+        if (idx < 0) return;
+        life.remaining.splice(idx, 1);
+        if (life.remaining.length === 0) this.clearLifecycle(window, false, true);
     }
 
     // Somewhere on the desktop (not parked out of sight by a scrolling layout).
@@ -287,9 +406,24 @@ class AnimatedTiling {
         if (maximize === "skip" || sameRect(changedFrom, to)) return;      // sub-pixel rounding: carry on
         if (this.userResizing || Date.now() - this.userResizeEnded < 150) return this.snap(window);
 
+        const now = Date.now();
+        const life = window.hkLifecycle;
+        if (life?.kind === "open" && !life.placed) {
+            life.placed = true;
+            if (now - life.start <= Math.min(OPEN_SETTLE_MS, this.duration)) {
+                this.snap(window);
+                if (now > life.start) {
+                    cancel(life.handle);
+                    if (!this.startLifecycle(window, "open", OPEN_CLOSE_SCALE, 0, true)) {
+                        this.clearLifecycle(window, false, false);
+                    }
+                }
+                return;
+            }
+        }
+
         // Ignore rounding of an unchanged target above. A new target at the
         // displayed position must stop the previous animation instead.
-        const now = Date.now();
         const visual = this.visualRect(window, now);
         if (visual && sameRect(visual, to)) return this.snap(window);
         const interrupting = this.animating(window);

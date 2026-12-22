@@ -5,8 +5,10 @@ import { assertEquals } from "./assert.js";
 const src = Deno.readTextFileSync(new URL("../package/contents/code/main.js", import.meta.url));
 
 const EFFECT = {
-    Translation: 1, Size: 2, Opacity: 3, CrossFadePrevious: 4, Clip: 5,
+    Translation: 1, Size: 2, Opacity: 3, CrossFadePrevious: 4, Clip: 5, Scale: 6,
     Left: 1 << 0, Top: 1 << 1, Right: 1 << 2, Bottom: 1 << 3,
+    WindowAddedGrabRole: 10, WindowClosedGrabRole: 11,
+    WindowForceBlurRole: 12, WindowForceBackgroundContrastRole: 13,
 };
 const CURVES = { OutCubic: 6, InOutQuad: 3, OutQuad: 2, OutExpo: 14, OutBack: 21, Linear: 0 };
 
@@ -16,12 +18,23 @@ function signal() {
 }
 
 function makeWindow(caption, geometry, extra = {}) {
+    const data = new Map();
     return {
         caption,
         geometry,
         expandedGeometry: geometry,
         visible: true, minimized: false, deleted: false,
-        normalWindow: true, move: false, resize: false,
+        managed: true, normalWindow: true, move: false, resize: false,
+        windowClass: "org.kde.konsole konsole", tag: "",
+        hasDecoration: true, skipsCloseAnimation: false,
+        popupWindow: false, lockScreen: false, outline: false,
+        dock: false, desktopWindow: false, splash: false,
+        toolbar: false, onScreenDisplay: false, appletPopup: false,
+        data,
+        setData(role, value) {
+            if (value === null || value === undefined) data.delete(role);
+            else data.set(role, value);
+        },
         windowFrameGeometryChanged: signal(),
         windowMaximizedStateAboutToChange: signal(),
         windowMaximizedStateChanged: signal(),
@@ -35,25 +48,52 @@ function makeWindow(caption, geometry, extra = {}) {
 // Loads the effect with the given settings; returns it plus the animations it
 // starts. `speed` stands in for Plasma's global animation speed: KWin's
 // animationTime() scales every duration by it (0 is "Instant").
-function load(config = {}, loaded = [], speed = 1) {
+function load(config = {}, loaded = [], speed = 1, { multiTrack = false } = {}) {
     const animations = [];
     const cancelled = [];
     const seeks = [];
+    const self = {};
+    const effects = {
+        mouseChanged: signal(), windowAdded: signal(), windowClosed: signal(),
+        windowDataChanged: signal(), stackingOrder: [],
+        hasActiveFullScreenEffect: false,
+        loaded: new Set(loaded),
+        isEffectLoaded(name) { return this.loaded.has(name); },
+    };
     const effect = {
         readConfig: (key, fallback) => (key in config ? config[key] : fallback),
         configChanged: signal(),
         animationEnded: signal(),
-    };
-    const effects = {
-        mouseChanged: signal(), windowAdded: signal(), windowClosed: signal(), stackingOrder: [],
-        loaded: new Set(loaded),
-        isEffectLoaded(name) { return this.loaded.has(name); },
+        grab(window, role, force = false) {
+            const owner = window.data.get(role);
+            if (owner === self) return true;
+            if (owner !== undefined && !force) return false;
+            window.setData(role, self);
+            effects.windowDataChanged.emit(window, role);
+            return true;
+        },
+        ungrab(window, role) {
+            const owner = window.data.get(role);
+            if (owner === undefined) return true;
+            if (owner !== self) return false;
+            window.setData(role, null);
+            effects.windowDataChanged.emit(window, role);
+            return true;
+        },
+        isGrabbed(window, role) {
+            const owner = window.data.get(role);
+            return owner !== undefined && owner !== self;
+        },
     };
     let nextId = 1;
-    const record = (spec) => { animations.push(spec); return nextId++; };
+    const record = (spec) => {
+        animations.push(spec);
+        if (!multiTrack) return nextId++;
+        return spec.animations.map(() => nextId++);
+    };
     const instance = new Function(
         "effect", "effects", "animate", "cancel", "freezeInTime", "animationTime", "print", "Effect", "QEasingCurve",
-        src.replace('"use strict";', "") + "\nreturn new AnimatedTiling();",
+        src.replace('"use strict";', "").replace(/new AnimatedTiling\(\);\s*$/, "") + "\nreturn new AnimatedTiling();",
     )(effect, effects, record, (id) => cancelled.push(id), (id, time) => { seeks.push([id, time]); return true; }, (ms) => Math.round(ms * speed), () => {}, EFFECT, CURVES);
     return { fx: instance, animations, effect, effects, cancelled, seeks };
 }
@@ -615,3 +655,225 @@ Deno.test("other inputs and unrelated geometry changes keep OutCubic", () => wit
         assertEquals(seeks, []);
     }
 }));
+
+// ---- coordinated window open and close --------------------------------------
+
+const FULL = { x: 0, y: 0, width: 1000, height: 900 };
+const SPAWN = { x: 200, y: 150, width: 600, height: 400 };
+const OTHER_EFFECT = {};
+
+function openSpecs(list) {
+    return list.filter((s) => types(s).includes(EFFECT.Scale));
+}
+
+Deno.test("opening a tiled window grabs the open role and overlaps with the shrinking neighbour", () => withClock(() => {
+    const { fx, effects, animations } = load({}, [], 0.5, { multiTrack: true });
+    const a = makeWindow("A", FULL);
+    fx.manage(a);
+    const b = makeWindow("B", SPAWN);
+    effects.windowAdded.emit(b);
+    retile(fx, a, FULL, LEFT);
+    retile(fx, b, SPAWN, RIGHT);
+
+    assertEquals(animations.length, 2, "initial spawn move on B does not start a slide/cross-fade");
+    const [openB, shrinkA] = animations;
+    assertEquals(openB.window, b);
+    assertEquals(openB.keepAlive, false);
+    assertEquals(openB.duration, 100);
+    assertEquals(openB.animations, [
+        { type: EFFECT.Scale, from: 0.6, to: 1, curve: CURVES.OutCubic },
+        { type: EFFECT.Opacity, from: 0, to: 1, curve: CURVES.Linear },
+    ]);
+    assertEquals(shrinkA.window, a);
+    assertEquals(shrinkA.duration, 100);
+    assertEquals(b.data.has(EFFECT.WindowAddedGrabRole), true);
+    assertEquals(b.data.get(EFFECT.WindowForceBlurRole), true);
+    assertEquals(b.data.get(EFFECT.WindowForceBackgroundContrastRole), true);
+}));
+
+Deno.test("delayed initial tiling restarts the open animation in sync with the neighbour", () => withClock((advance) => {
+    const { fx, effects, animations, cancelled } = load({}, [], 1, { multiTrack: true });
+    const a = makeWindow("A", FULL);
+    fx.manage(a);
+    const b = makeWindow("B", SPAWN);
+    effects.windowAdded.emit(b);
+    advance(20);
+    retile(fx, a, FULL, LEFT);
+    retile(fx, b, SPAWN, RIGHT);
+
+    assertEquals(cancelled, [[1, 2]]);
+    assertEquals(openSpecs(animations).length, 2);
+    assertEquals(b.hkLifecycle.start, 1020);
+    assertEquals(a.hkVisual.start, 1020);
+    assertEquals(b.data.has(EFFECT.WindowAddedGrabRole), true);
+    // A subsequent move after initial placement animates normally without cancelling open.
+    advance(30);
+    retile(fx, b, RIGHT, LEFT);
+    assertEquals(types(animations[animations.length - 1]), [EFFECT.Translation]);
+    assertEquals(b.hkLifecycle.kind, "open");
+}));
+
+Deno.test("closing a tiled window cancels geometry moves and shrinks while the neighbour expands", () => withClock(() => {
+    const { fx, effects, animations, cancelled } = load({}, [], 0.5, { multiTrack: true });
+    const a = makeWindow("A", LEFT);
+    const b = makeWindow("B", RIGHT);
+    fx.manage(a);
+    fx.manage(b);
+    retile(fx, b, RIGHT, { x: 520, y: 0, width: 480, height: 900 });
+    b.deleted = true;
+    effects.windowClosed.emit(b);
+    retile(fx, a, LEFT, FULL);
+
+    assertEquals(cancelled.length, 1, "pending move on B is cancelled");
+    const closeB = animations[1];
+    assertEquals(closeB.window, b);
+    assertEquals(closeB.keepAlive, true);
+    assertEquals(closeB.duration, 100);
+    assertEquals(closeB.animations, [
+        { type: EFFECT.Scale, from: 1, to: 0.6, curve: CURVES.OutCubic },
+        { type: EFFECT.Opacity, from: 1, to: 0, curve: CURVES.OutCubic },
+    ]);
+    assertEquals(b.data.has(EFFECT.WindowClosedGrabRole), true);
+    assertEquals(animations[2].window, a);
+}));
+
+Deno.test("closing a window mid-open continues from its current scale and opacity", () => withClock((advance) => {
+    const { fx, effects, animations, cancelled } = load({}, [], 1, { multiTrack: true });
+    const b = makeWindow("B", RIGHT);
+    effects.windowAdded.emit(b);
+    advance(100); // t = 0.5: OutCubic = 0.875, Linear = 0.5
+    b.deleted = true;
+    effects.windowClosed.emit(b);
+
+    assertEquals(cancelled, [[1, 2]]);
+    const closeB = animations[1];
+    assertEquals(closeB.animations[0].from, 0.95);
+    assertEquals(closeB.animations[1].from, 0.5);
+    assertEquals(closeB.animations[0].to, 0.6);
+    assertEquals(closeB.animations[1].to, 0);
+    assertEquals(b.data.has(EFFECT.WindowAddedGrabRole), false);
+    assertEquals(b.data.has(EFFECT.WindowClosedGrabRole), true);
+}));
+
+Deno.test("closing an opening window on the same tick skips an invisible close animation", () => withClock(() => {
+    const { fx, effects, animations, cancelled } = load({}, [], 1, { multiTrack: true });
+    const b = makeWindow("B", RIGHT);
+    effects.windowAdded.emit(b);
+    b.deleted = true;
+    effects.windowClosed.emit(b);
+
+    assertEquals(cancelled, [[1, 2]]);
+    assertEquals(animations.length, 1);
+    assertEquals(b.data.has(EFFECT.WindowAddedGrabRole), false);
+    assertEquals(b.data.has(EFFECT.WindowClosedGrabRole), false);
+}));
+
+Deno.test("third window opening and closing uses unanchored Scale centered on its own tile", () => withClock(() => {
+    const { fx, effects, animations } = load({}, [], 1, { multiTrack: true });
+    const a = makeWindow("A", LEFT);
+    const b = makeWindow("B", RIGHT);
+    fx.manage(a);
+    fx.manage(b);
+    const topRight = { x: 500, y: 0, width: 500, height: 450 };
+    const bottomRight = { x: 500, y: 450, width: 500, height: 450 };
+    const c = makeWindow("C", SPAWN);
+    effects.windowAdded.emit(c);
+    retile(fx, b, RIGHT, topRight);
+    retile(fx, c, SPAWN, bottomRight);
+    const openScale = animations[0].animations[0];
+    assertEquals(openScale.sourceAnchor, undefined);
+    assertEquals(openScale.targetAnchor, undefined);
+    assertEquals(animations.map((s) => s.window.caption), ["C", "B"]);
+}));
+
+Deno.test("lifecycle animation cleans up forced roles and grab only after all tracks finish", () => withClock((advance) => {
+    const { fx, effect, effects } = load({}, [], 1, { multiTrack: true });
+    const b = makeWindow("B", RIGHT);
+    effects.windowAdded.emit(b);
+    const [scaleId, opacityId] = b.hkLifecycle.remaining.slice();
+    effect.animationEnded.emit(b, scaleId);
+    assertEquals(b.data.get(EFFECT.WindowForceBlurRole), true);
+    assertEquals(b.data.has(EFFECT.WindowAddedGrabRole), true);
+    effect.animationEnded.emit(b, opacityId);
+    assertEquals(b.hkLifecycle, undefined);
+    assertEquals(b.data.has(EFFECT.WindowForceBlurRole), false);
+    assertEquals(b.data.has(EFFECT.WindowForceBackgroundContrastRole), false);
+    assertEquals(b.data.has(EFFECT.WindowAddedGrabRole), false);
+
+    // Late id=0 before deadline does not clear a replacement close animation.
+    b.deleted = true;
+    effects.windowClosed.emit(b);
+    advance(50);
+    effect.animationEnded.emit(b, 0);
+    assertEquals(b.hkLifecycle.kind, "close");
+    advance(160);
+    effect.animationEnded.emit(b, 0);
+    assertEquals(b.hkLifecycle, undefined);
+    assertEquals(b.data.has(EFFECT.WindowClosedGrabRole), false);
+}));
+
+Deno.test("external grab cancels our open or close animation without ungrabbing the other effect", () => withClock(() => {
+    const { fx, effects, cancelled } = load({}, [], 1, { multiTrack: true });
+    const b = makeWindow("B", RIGHT);
+    effects.windowAdded.emit(b);
+    b.setData(EFFECT.WindowAddedGrabRole, OTHER_EFFECT);
+    effects.windowDataChanged.emit(b, EFFECT.WindowAddedGrabRole);
+    assertEquals(cancelled, [[1, 2]]);
+    assertEquals(b.hkLifecycle, undefined);
+    assertEquals(b.data.get(EFFECT.WindowAddedGrabRole), OTHER_EFFECT);
+    assertEquals(b.data.has(EFFECT.WindowForceBlurRole), false);
+
+    // Already grabbed before close: do not animate or overwrite owner.
+    const c = makeWindow("C", LEFT);
+    c.setData(EFFECT.WindowClosedGrabRole, OTHER_EFFECT);
+    c.deleted = true;
+    effects.windowClosed.emit(c);
+    assertEquals(c.hkLifecycle, undefined);
+    assertEquals(c.data.get(EFFECT.WindowClosedGrabRole), OTHER_EFFECT);
+}));
+
+Deno.test("open/close respects non-app windows, skipsCloseAnimation, fullscreen effects, and Instant speed", () => withClock(() => {
+    const { fx, effects, animations } = load({}, [], 1, { multiTrack: true });
+    const skipped = [
+        makeWindow("popup", SPAWN, { popupWindow: true }),
+        makeWindow("dock", SPAWN, { dock: true, normalWindow: false, hasDecoration: false }),
+        makeWindow("osd", SPAWN, { onScreenDisplay: true }),
+        makeWindow("splash", SPAWN, { splash: true }),
+        makeWindow("unmanaged", SPAWN, { managed: false }),
+        makeWindow("plasma", SPAWN, { windowClass: "plasmashell org.kde.plasmashell", hasDecoration: false }),
+        makeWindow("logout", SPAWN, { windowClass: "ksmserver-logout-greeter ksmserver-logout-greeter" }),
+        makeWindow("region", SPAWN, { windowClass: "spectacle org.kde.spectacle", tag: "region-editor" }),
+        makeWindow("hidden", SPAWN, { visible: false }),
+    ];
+    for (const w of skipped) effects.windowAdded.emit(w);
+    const noClose = makeWindow("noClose", SPAWN, { skipsCloseAnimation: true, deleted: true });
+    effects.windowClosed.emit(noClose);
+    effects.hasActiveFullScreenEffect = true;
+    effects.windowAdded.emit(makeWindow("fs", SPAWN));
+    assertEquals(animations.length, 0);
+
+    const instant = load({}, [], 0, { multiTrack: true });
+    const w = makeWindow("instant", SPAWN);
+    instant.effects.windowAdded.emit(w);
+    assertEquals(instant.animations.length, 0);
+    assertEquals(w.data.has(EFFECT.WindowAddedGrabRole), false);
+}));
+
+Deno.test("existing windows in stackingOrder do not play open animations on load", () => {
+    const existing = makeWindow("A", FULL);
+    const effects = {
+        mouseChanged: signal(), windowAdded: signal(), windowClosed: signal(),
+        windowDataChanged: signal(), stackingOrder: [existing],
+        hasActiveFullScreenEffect: false,
+        isEffectLoaded: () => false,
+    };
+    const recorded = [];
+    new Function(
+        "effect", "effects", "animate", "cancel", "freezeInTime", "animationTime", "print", "Effect", "QEasingCurve",
+        src.replace('"use strict";', "").replace(/new AnimatedTiling\(\);\s*$/, "") + "\nreturn new AnimatedTiling();",
+    )(
+        { readConfig: (_, d) => d, configChanged: signal(), animationEnded: signal(), grab: () => true, ungrab: () => true, isGrabbed: () => false },
+        effects, (s) => { recorded.push(s); return [1, 2]; }, () => {}, () => true, (ms) => ms, () => {}, EFFECT, CURVES,
+    );
+    assertEquals(recorded.length, 0);
+});
