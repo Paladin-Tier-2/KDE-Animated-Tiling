@@ -23,7 +23,8 @@ const DEFAULT_DURATION = 200;
 const OPEN_CLOSE_SCALE = 0.6;
 // Lets a tiling manager's initial placement land before geometry moves animate.
 const OPEN_SETTLE_MS = 100;
-const OPEN_CLOSE_BLACKLIST = {
+const EXCLUDED_WINDOWS = {
+    "krunner krunner": [],
     "ksmserver ksmserver": [],
     "ksmserver-logout-greeter ksmserver-logout-greeter": [],
     "ksplashqml ksplashqml": [],
@@ -165,11 +166,32 @@ class AnimatedTiling {
 
     // ---- animations ------------------------------------------------------
 
+    isDesktopUi(window) {
+        if ((window.windowClass === "plasmashell plasmashell" ||
+             window.windowClass === "plasmashell org.kde.plasmashell") &&
+            !window.hasDecoration) {
+            return true;
+        }
+        const blockedTags = EXCLUDED_WINDOWS[window.windowClass];
+        if (blockedTags && (blockedTags.length === 0 || blockedTags.includes(window.tag))) {
+            return true;
+        }
+        return !!(
+            window.popupWindow || window.menu || window.dropdownMenu ||
+            window.popupMenu || window.comboBox || window.tooltip ||
+            window.notification || window.criticalNotification ||
+            window.onScreenDisplay || window.appletPopup || window.dndIcon ||
+            window.dock || window.desktopWindow || window.splash ||
+            window.toolbar || window.lockScreen || window.outline ||
+            window.specialWindow
+        );
+    }
+
     shouldAnimate(window) {
         return window.visible && !window.minimized && !window.deleted &&
             !window.move && !window.resize &&                                // following the pointer
             !(Date.now() < window.hkSuspendUntil) &&
-            !window.popupWindow && !window.desktopWindow && !window.dock &&
+            window.managed && !this.isDesktopUi(window) &&
             (window.normalWindow || window.dialog || window.utility);
     }
 
@@ -178,22 +200,8 @@ class AnimatedTiling {
     isOpenCloseWindow(window, closing = false) {
         const style = closing ? this.closeStyle : this.openStyle;
         if (this.duration <= 0 || style === STYLE_DISABLED || effects.hasActiveFullScreenEffect) return false;
-        if (!window.visible || window.minimized) return false;
-        if (closing && window.skipsCloseAnimation) return false;
-        if (window.windowClass === "plasmashell plasmashell" ||
-            window.windowClass === "plasmashell org.kde.plasmashell") {
-            return !!window.hasDecoration;
-        }
-        const blockedTags = OPEN_CLOSE_BLACKLIST[window.windowClass];
-        if (blockedTags && (blockedTags.length === 0 || blockedTags.includes(window.tag))) {
-            return false;
-        }
-        if (window.popupWindow || window.lockScreen || window.outline ||
-            window.dock || window.desktopWindow || window.splash ||
-            window.toolbar || window.onScreenDisplay || window.appletPopup) {
-            return false;
-        }
-        if (!window.managed) return false;
+        if (!window.visible || window.minimized || (closing && window.skipsCloseAnimation)) return false;
+        if (!window.managed || this.isDesktopUi(window)) return false;
         return !!(window.hasDecoration || window.normalWindow || window.dialog);
     }
 

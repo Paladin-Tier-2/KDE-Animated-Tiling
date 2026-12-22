@@ -1041,3 +1041,34 @@ Deno.test("configured Duration scales open, close, slide, and repeat durations w
     assertEquals(fx.slideDuration, 90);
     assertEquals(fx.repeatDuration, 60);
 });
+
+Deno.test("krunner and desktop UI windows are excluded from open, close, and resize animations", () => withClock(() => {
+    const { fx, effects, animations } = load({}, [], 1, { multiTrack: true });
+    const excluded = [
+        makeWindow("krunner", SPAWN, { windowClass: "krunner krunner" }),
+        makeWindow("notif", SPAWN, { notification: true }),
+        makeWindow("critNotif", SPAWN, { criticalNotification: true }),
+        makeWindow("menu", SPAWN, { menu: true }),
+        makeWindow("ddMenu", SPAWN, { dropdownMenu: true }),
+        makeWindow("popMenu", SPAWN, { popupMenu: true }),
+        makeWindow("combo", SPAWN, { comboBox: true }),
+        makeWindow("tooltip", SPAWN, { tooltip: true }),
+        makeWindow("dnd", SPAWN, { dndIcon: true }),
+        makeWindow("special", SPAWN, { specialWindow: true }),
+        makeWindow("applet", SPAWN, { appletPopup: true }),
+        makeWindow("plasmaNotif", SPAWN, { windowClass: "plasmashell org.kde.plasmashell", hasDecoration: false }),
+        makeWindow("plasmaDecoratedNotif", SPAWN, { windowClass: "plasmashell org.kde.plasmashell", hasDecoration: true, notification: true }),
+    ];
+    for (const w of excluded) {
+        effects.windowAdded.emit(w);
+        retile(fx, w, SPAWN, RIGHT);
+        w.deleted = true;
+        effects.windowClosed.emit(w);
+    }
+    assertEquals(animations.length, 0);
+
+    // Ordinary floating dialogs and decorated plasmashell settings dialogs still animate.
+    const appDialog = makeWindow("settings", SPAWN, { windowClass: "plasmashell org.kde.plasmashell", hasDecoration: true, normalWindow: false, dialog: true });
+    effects.windowAdded.emit(appDialog);
+    assertEquals(animations.length, 1);
+}));
